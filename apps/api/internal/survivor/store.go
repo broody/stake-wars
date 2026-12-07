@@ -346,8 +346,9 @@ func (s *Store) admission(ctx context.Context, token, wallet string, digest []by
 // returns an empty string when the wallet is unknown.
 type WalletKind func(ctx context.Context, wallet string) (string, error)
 
-// maxClipBytes bounds one stored death clip. A late-game clip is about 40 KB.
-const maxClipBytes = 128 * 1024
+// maxClipBytes bounds one stored death clip. A clip grows with the enemy
+// crowd. Runs of 10 to 15 minutes produced gzipped clips of 50 to 138 KB.
+const maxClipBytes = 256 * 1024
 
 type rowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
