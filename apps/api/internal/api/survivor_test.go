@@ -155,3 +155,123 @@ func TestSurvivorClipEndpoint(t *testing.T) {
 	get("/v1/survivors/runs/9/clip", 404)
 	get("/v1/survivors/runs/zero/clip", 400)
 }
+
+func TestSurvivorLongRunIsVerifiedInTheBackground(t *testing.T) {
+	deps := testDependencies(t)
+	deps.SurvivorAccounts = survivorTestWallet{}
+	store := survivor.NewStore(deps.DB, deps.Config.Network)
+	store.Verify = func(context.Context, uint32, []byte, int64) (survivor.RunResult, error) {
+		return survivor.RunResult{Destroyed: 77, Upgrades: []survivor.Upgrade{}}, nil
+	}
+	deps.Survivors = store
+	// The request stops waiting at once, as it would for a long run.
+	defer func(wait time.Duration) { finishWait = wait }(finishWait)
+	finishWait = 0
+	handler := NewHandler(deps)
+	request := func(path, body, token string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s: got %d want %d: %s", path, rec.Code, want, rec.Body.String())
+		}
+		return rec
+	}
+	session := "signed-survivor-session"
+	hash := sha256.Sum256([]byte(session))
+	if _, err := deps.DB.Exec("INSERT INTO auth_sessions VALUES (?,?,unixepoch(),unixepoch()+900,'survivor')", hash[:], "0x123"); err != nil {
+		t.Fatal(err)
+	}
+	var ticket survivor.Ticket
+	if err := json.NewDecoder(request("/v1/survivors/runs", "{}", "", 201).Body).Decode(&ticket); err != nil {
+		t.Fatal(err)
+	}
+	// One movement tick, base64-encoded.
+	finish := fmt.Sprintf(`{"token":%q,"replay":"f38=","walletId":"braavos"}`, ticket.Token)
+	status := fmt.Sprintf(`{"token":%q}`, ticket.Token)
+	readStatus := func(want string) survivor.Status {
+		t.Helper()
+		var got survivor.Status
+		if err := json.NewDecoder(request("/v1/survivors/runs/status", status, "", 200).Body).Decode(&got); err != nil || got.State != want {
+			t.Fatalf("status %+v %v, want %s", got, err, want)
+		}
+		return got
+	}
+
+	// Deployed clients and the house bot already retry a 503 after Retry-After.
+	queued := request("/v1/survivors/runs/finish", finish, session, 503)
+	if queued.Header().Get("Retry-After") == "" || !strings.Contains(queued.Body.String(), `"title":"verifying run"`) {
+		t.Fatalf("queued response %v %s", queued.Header(), queued.Body.String())
+	}
+	readStatus("verifying")
+	request("/v1/survivors/runs/finish", finish, session, 503)
+	if _, err := store.ProcessNext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readStatus("recorded"); got.Destroyed != 77 || got.Run == 0 {
+		t.Fatalf("recorded status %+v", got)
+	}
+	var recorded survivor.Finished
+	if err := json.NewDecoder(request("/v1/survivors/runs/finish", finish, session, 200).Body).Decode(&recorded); err != nil || recorded.Destroyed != 77 {
+		t.Fatal(recorded, err)
+	}
+	unknown := ticket.Token[:127] + "0"
+	if unknown == ticket.Token {
+		unknown = ticket.Token[:127] + "1"
+	}
+	request("/v1/survivors/runs/status", fmt.Sprintf(`{"token":%q}`, unknown), "", 404)
+	request("/v1/survivors/runs/status", `{"token":"short"}`, "", 404)
+}
+
+func TestSurvivorShortRunIsRecordedInTheSameRequest(t *testing.T) {
+	deps := testDependencies(t)
+	deps.SurvivorAccounts = survivorTestWallet{}
+	store := survivor.NewStore(deps.DB, deps.Config.Network)
+	store.Verify = func(context.Context, uint32, []byte, int64) (survivor.RunResult, error) {
+		return survivor.RunResult{Destroyed: 31, Upgrades: []survivor.Upgrade{}}, nil
+	}
+	deps.Survivors = store
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = store.RunVerifier(ctx)
+	}()
+	defer func() {
+		stop()
+		<-stopped
+	}()
+	handler := NewHandler(deps)
+	session := "signed-survivor-session"
+	hash := sha256.Sum256([]byte(session))
+	if _, err := deps.DB.Exec("INSERT INTO auth_sessions VALUES (?,?,unixepoch(),unixepoch()+900,'survivor')", hash[:], "0x123"); err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	var ticket survivor.Ticket
+	if err := json.NewDecoder(post("/v1/survivors/runs", "{}", "").Body).Decode(&ticket); err != nil {
+		t.Fatal(err)
+	}
+	// The house bot and deployed clients expect the score in this response.
+	started := time.Now()
+	rec := post("/v1/survivors/runs/finish", fmt.Sprintf(`{"token":%q,"replay":"f38="}`, ticket.Token), session)
+	var finished survivor.Finished
+	if rec.Code != 200 || json.NewDecoder(rec.Body).Decode(&finished) != nil || finished.Destroyed != 31 {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the finish request waited %s for a short run", elapsed)
+	}
+}

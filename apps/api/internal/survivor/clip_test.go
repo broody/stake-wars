@@ -27,7 +27,7 @@ func TestDeathClipsAreStoredServedAndPruned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kind := func(context.Context, string) (string, error) { return "outis", nil }
+	s.IsOutis = func(context.Context, string) (bool, error) { return true, nil }
 	play := func(player string, destroyed int, clip []byte) (Ticket, Finished) {
 		t.Helper()
 		ticket, err := s.Start(ctx, round)
@@ -35,7 +35,7 @@ func TestDeathClipsAreStoredServedAndPruned(t *testing.T) {
 			t.Fatal(err)
 		}
 		verified = RunResult{Destroyed: destroyed, Upgrades: []Upgrade{}, Clip: clip}
-		finished, err := s.Finish(ctx, ticket.Token, player, nil, kind)
+		finished, err := finishNow(t, s, ticket.Token, player, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +72,7 @@ func TestDeathClipsAreStoredServedAndPruned(t *testing.T) {
 
 	// A retried submission reports the stored run and clip.
 	verified.Destroyed = 999
-	again, err := s.Finish(ctx, bestTicket.Token, "0x2", nil, kind)
+	again, err := finishNow(t, s, bestTicket.Token, "0x2", "")
 	if err != nil || again != best {
 		t.Fatalf("retry %+v %v, want %+v", again, err, best)
 	}

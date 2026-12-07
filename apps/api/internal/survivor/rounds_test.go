@@ -64,7 +64,7 @@ func TestRolloverOnDailyCutoff(t *testing.T) {
 				store.Verify = func(context.Context, uint32, []byte, int64) (RunResult, error) {
 					return RunResult{Destroyed: 0, Upgrades: []Upgrade{}}, nil
 				}
-				_, err = store.Finish(ctx, ticket.Token, tc.player, nil, func(context.Context, string) (string, error) { return "", nil })
+				_, err = finishNow(t, store, ticket.Token, tc.player, "")
 				if err != nil {
 					t.Fatal(err)
 				}

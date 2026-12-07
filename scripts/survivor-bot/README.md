@@ -54,8 +54,9 @@ for 700–1,500.
 3. For each one, takes a run ticket, finds a run that ends in range, and
    waits out the run's real play time.
 4. Signs in with the wallet's key (the same SNIP-12 challenge a browser wallet
-   signs) and submits the replay. When the API's single verifier is busy, it
-   backs off well past `Retry-After`, so players keep priority.
+   signs) and submits the replay. While the API is still verifying a run, or
+   its queue is full, it backs off well past `Retry-After`, so players keep
+   priority.
 
 ## Accounts file
 

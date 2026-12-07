@@ -46,16 +46,17 @@ func TestRoundRanksBestDestroyedAndFreezesWinner(t *testing.T) {
 		return ticket
 	}
 	// Any signed wallet can lead the prize round. 0x3 uses Bramble.
-	kinds := func(_ context.Context, wallet string) (string, error) {
+	s.IsOutis = func(_ context.Context, wallet string) (bool, error) { return wallet != "0x3", nil }
+	walletID := func(wallet string) string {
 		if wallet == "0x3" {
-			return "bramble", nil
+			return "bramble"
 		}
-		return "outis", nil
+		return ""
 	}
 	finish := func(ticket Ticket, wallet string, score int) {
 		t.Helper()
 		verified.Destroyed = score
-		n, err := s.Finish(ctx, ticket.Token, wallet, nil, kinds)
+		n, err := finishNow(t, s, ticket.Token, wallet, walletID(wallet))
 		if err != nil || n.Destroyed != score {
 			t.Fatalf("finish %d: %d %v", score, n.Destroyed, err)
 		}
@@ -78,18 +79,18 @@ func TestRoundRanksBestDestroyedAndFreezesWinner(t *testing.T) {
 	verified.Upgrades = []Upgrade{}
 	finish(late, "0x3", 150)
 	verified.Destroyed = 999
-	if n, err := s.Finish(ctx, late.Token, "0x3", nil, kinds); err != nil || n.Destroyed != 150 {
+	if n, err := finishNow(t, s, late.Token, "0x3", "bramble"); err != nil || n.Destroyed != 150 {
 		t.Fatalf("retry: %d %v", n.Destroyed, err)
 	}
 	finish(start(), "0x2", 51)
-	if _, err := s.Finish(ctx, first.Token, "0x4", nil, kinds); !errors.Is(err, ErrTicket) {
+	if _, err := finishNow(t, s, first.Token, "0x4", ""); !errors.Is(err, ErrTicket) {
 		t.Fatal("claimed a spent ticket for another wallet", err)
 	}
 	bad := first.Token[:126] + "ff"
 	if bad == first.Token {
 		bad = first.Token[:126] + "00"
 	}
-	if _, err := s.Finish(ctx, bad, "0x4", nil, kinds); !errors.Is(err, ErrTicket) {
+	if _, err := finishNow(t, s, bad, "0x4", ""); !errors.Is(err, ErrTicket) {
 		t.Fatal("tampered ticket", err)
 	}
 	finish(start(), "0x2", 0)
@@ -106,7 +107,7 @@ func TestRoundRanksBestDestroyedAndFreezesWinner(t *testing.T) {
 	wantWinner := board.Entries[0]
 	unfinished := start()
 	now = end
-	if _, err = s.Finish(ctx, unfinished.Token, "0x3", nil, kinds); err != nil {
+	if _, err = finishNow(t, s, unfinished.Token, "0x3", "bramble"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Start(ctx, id); !errors.Is(err, ErrClosed) {
@@ -198,7 +199,7 @@ func TestGuestAndWalletShareStandings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = s.Finish(ctx, ticket.Token, player, nil, nil)
+		_, err = finishNow(t, s, ticket.Token, player, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +211,7 @@ func TestGuestAndWalletShareStandings(t *testing.T) {
 		t.Fatal(mainBoard, err)
 	}
 	otherNetwork := NewStore(db, "SN_SEPOLIA")
-	if _, err := otherNetwork.Finish(ctx, noRound.Token, player, nil, nil); !errors.Is(err, ErrTicket) {
+	if _, err := finishNow(t, otherNetwork, noRound.Token, player, ""); !errors.Is(err, ErrTicket) {
 		t.Fatal("wrong network", err)
 	}
 	deadline := now.Add(time.Hour)

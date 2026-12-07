@@ -18,9 +18,13 @@ func NextDailyDeadline(now time.Time) time.Time {
 }
 
 // Reconcile opens the next daily prize round when the latest one's deadline
-// passes. It does this whether or not the closed round had a winner.
+// passes. It does this whether or not the closed round had a winner. It also
+// drops old failed replays.
 func (s *Store) Reconcile(ctx context.Context) error {
-	return s.rollOver(ctx, s.Now())
+	if err := s.rollOver(ctx, s.Now()); err != nil {
+		return err
+	}
+	return s.pruneFailed(ctx)
 }
 
 func (s *Store) rollOver(ctx context.Context, now time.Time) error {

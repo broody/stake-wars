@@ -22,8 +22,8 @@ func TestOpenConfiguresAndMigratesSQLite(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 21 {
-		t.Fatalf("expected 21 migrations, got %d", migrations)
+	if migrations != 22 {
+		t.Fatalf("expected 22 migrations, got %d", migrations)
 	}
 
 	if _, err := db.Exec(`

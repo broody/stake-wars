@@ -123,23 +123,45 @@ const walletSessions = new Map<string, AuthSession>();
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** The problem's title from the API, when it sent one. */
+    readonly title?: string
   ) {
     super(message);
   }
+}
+
+/** The API's title for a Survivor run that is queued or being verified. */
+export const SURVIVOR_VERIFYING = 'verifying run';
+
+/**
+ * The API's title for a run its verifier could not finish checking. The API
+ * keeps the run so it can be checked again.
+ */
+export const SURVIVOR_UNVERIFIED = 'run unverified';
+
+/** Whether a finish request means "still verifying", not an outage. */
+export function isSurvivorVerifying(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 503 &&
+    error.title === SURVIVOR_VERIFYING
+  );
 }
 
 async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${config.domain}${path}`, init);
   if (!response.ok) {
     let detail = `Request failed with HTTP ${response.status}`;
+    let title: string | undefined;
     try {
       const problem = (await response.json()) as ApiProblem;
-      detail = problem.error?.detail || problem.error?.title || detail;
+      title = problem.error?.title;
+      detail = problem.error?.detail || title || detail;
     } catch {
       // Keep the status-based fallback when the response is not JSON.
     }
-    throw new ApiError(detail, response.status);
+    throw new ApiError(detail, response.status, title);
   }
   return (await response.json()) as T;
 }
@@ -250,6 +272,11 @@ export interface SurvivorBoard {
     paymentStatus?: string;
     transactionHash?: string;
     previousId?: number;
+    /**
+     * Runs that arrived before the deadline and are still being verified.
+     * Until none are left, a closed round's winner can change.
+     */
+    verifying?: number;
   } | null;
   entries: SurvivorEntry[];
 }
@@ -257,6 +284,14 @@ export interface SurvivorFinish {
   destroyed: number;
   run: number;
   clip: boolean;
+}
+/** A submitted run, which the API reports without a wallet session. */
+export interface SurvivorRunStatus {
+  status: 'recorded' | 'verifying' | 'failed' | 'unverified';
+  destroyed?: number;
+  run?: number;
+  clip?: boolean;
+  error?: string;
 }
 export interface SurvivorTicket {
   token: string;
@@ -284,6 +319,10 @@ export const api = {
   },
   startSurvivorRun(): Promise<SurvivorTicket> {
     return requestJSON('/v1/survivors/runs', jsonRequest({}));
+  },
+  /** Where a submitted run stands. Needs only the run's ticket. */
+  getSurvivorRunStatus(token: string): Promise<SurvivorRunStatus> {
+    return requestJSON('/v1/survivors/runs/status', jsonRequest({ token }));
   },
   /** A run's death clip, as the verifier saved it. */
   async getSurvivorClip(run: number): Promise<DeathClip> {

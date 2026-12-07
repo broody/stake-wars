@@ -18,6 +18,7 @@ import {
   DialogHeader,
   Panel,
   SegmentedControl,
+  Spinner,
   Stat,
   StatGrid,
   cn,
@@ -401,6 +402,8 @@ export function CoreSurvivorsHud() {
   const scoreResult = survivorsSession.scoreResult;
   const recorded =
     scoreResult && 'destroyed' in scoreResult ? scoreResult : null;
+  // The API queued a long run and is replaying it.
+  const verifying = Boolean(scoreResult && 'verifying' in scoreResult);
   const submitError =
     address &&
     scoreResult &&
@@ -413,7 +416,9 @@ export function CoreSurvivorsHud() {
     (run?.status === 'fallen' && run.deathAge >= DEATH_RESULTS_DELAY);
   // The wallet that can still submit this ranked run's score.
   const submitAs =
-    fallen && survivorsSession.replay && !recorded ? address : undefined;
+    fallen && survivorsSession.replay && !recorded && !verifying
+      ? address
+      : undefined;
   useEffect(() => {
     if (!fallen || !ticket || !address || !api.hasSurvivorSession(address))
       return;
@@ -435,7 +440,12 @@ export function CoreSurvivorsHud() {
           walletId
         );
     };
-    const timer = window.setTimeout(retry, 5000);
+    // Wait 5 seconds after the first failure, doubling up to a minute.
+    const delay = Math.min(
+      60_000,
+      5000 * 2 ** Math.max(0, survivorsSession.failures - 1)
+    );
+    const timer = window.setTimeout(retry, delay);
     window.addEventListener('online', retry);
     return () => {
       window.clearTimeout(timer);
@@ -802,7 +812,7 @@ export function CoreSurvivorsHud() {
         <ClipCaption />
         {fallen &&
           survivorsSession.replay &&
-          (recorded || submitError || !address) && (
+          (recorded || verifying || submitError || !address) && (
             <div
               role="status"
               className="border-t border-line px-5 py-3 text-caption text-fg-secondary"
@@ -821,8 +831,17 @@ export function CoreSurvivorsHud() {
                     />
                   )}
                 </div>
+              ) : verifying ? (
+                <p className="flex items-center gap-2">
+                  <Spinner />
+                  Verifying your run. Long runs take a few minutes to check, and
+                  the score is recorded even if you leave.
+                </p>
               ) : submitError ? (
-                <p role="alert">{submitError}</p>
+                <p role="alert">
+                  {submitError}
+                  {survivorsSession.submitting ? ' Retrying…' : ''}
+                </p>
               ) : (
                 <WalletButton
                   variant="block"

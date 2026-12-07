@@ -263,7 +263,8 @@ Starting a run is public. Submitting a score requires a wallet-authenticated Sur
 | Endpoint | Request and result |
 | --- | --- |
 | `POST /v1/survivors/runs` | Send `{}` to get a signed ticket and simulation seed. The API selects the open prize round, if any. |
-| `POST /v1/survivors/runs/finish` | Send `{token, replay}` with a signed Survivor bearer session at game over. Replay is base64-encoded input from the shared simulation. Retry the same ticket with the same wallet after a transient failure. |
+| `POST /v1/survivors/runs/finish` | Send `{token, replay}` with a signed Survivor bearer session at game over. Replay is base64-encoded input from the shared simulation. The API queues the run and waits up to 20 seconds for the verifier. It returns the score, or `503` titled `verifying run` with `Retry-After` while a long run is still being checked. Retry the same ticket with the same wallet. A retry only checks on the queued run. |
+| `POST /v1/survivors/runs/status` | Send `{token}` to see where a submitted run stands. No session is needed. The result's `status` is `recorded` (with `destroyed`, `run` and `clip`), `verifying`, `failed` or `unverified`. An unknown ticket returns `404`. |
 | `POST /v1/survivors/runs/wallet` | Send `{token, guestId}` with a signed Survivor bearer session to attach one previously recorded guest run to that wallet. Prize-round runs can be attached until the round closes. |
 | `POST /v1/survivors/profile` | Send `{guestId}` to read a guest name. Include `name` to set it. An unset name is returned as an empty string. |
 | `GET /v1/survivors/profile?wallet=ADDRESS` | Read a wallet name. An unnamed wallet appears by its shortened address on the leaderboard. |
@@ -271,8 +272,42 @@ Starting a run is public. Submitting a score requires a wallet-authenticated Sur
 
 Clients rank by the best verified run for each player, breaking ties by first
 recording. The API stores each verified wallet submission, including lower scores. Runs
-verified after their starting round closes count towards all-time standings.
-The prize tie goes to the first wallet to register that score.
+submitted after their starting round closes count only towards all-time
+standings. A run submitted before the deadline counts for its round even when
+its verification finishes later. The prize tie goes to the first wallet to
+register that score.
+
+### Run verification
+
+Submitted runs wait in the `survivor_submissions` table. One background worker
+replays them in the order they arrived, in a Node child process at a lower CPU
+priority. Each run gets 30 seconds plus 4 ms per simulated tick, which is just
+under 8 minutes for a full hour of play. A 15-minute run takes about 22 seconds
+on a fast desktop core. The log line for each run records its wall time and CPU
+time, so the budget can be tuned from production.
+
+| Outcome | What the API does |
+| --- | --- |
+| The replay is valid | It records the run and deletes the queued row. |
+| The simulation rejects the replay | It marks the row `invalid` and answers `422`. The replay is kept for a week. |
+| The verifier times out or crashes | It retries twice more, 30 and 60 seconds later. Then it marks the row `unverified` and answers `409` titled `run unverified`. The replay is kept for 30 days. |
+
+A wallet can have at most 3 runs waiting and 10 invalid replays a day. Past
+either limit the API answers `429`. The whole queue holds at most 200 runs.
+While a closed round still has queued runs that arrived before its deadline,
+its `verifying` count is above zero, its winner can still change, and the
+payout waits.
+
+To check unverified runs again once their cause is fixed, requeue them:
+
+```sql
+UPDATE survivor_submissions
+SET status = 'queued', attempts = 0, next_attempt_ms = 0, failed_ms = NULL
+WHERE status = 'unverified';
+```
+
+If a requeued run's round has already paid its prize, clear its `round_id`
+first, so the run counts only towards all-time standings.
 
 Any signed wallet can win the daily prize. Guests cannot. A closed round's
 `winner` is the highest-scoring wallet, and a round with no wallet scores closes
@@ -293,8 +328,9 @@ the prize amount recorded when they opened.
 
 The winner does not claim the prize. Two minutes after the deadline, the
 payout duty sends the round's prize to the winning wallet. The delay lets a run
-that was verified just before the deadline finish committing before the winner
-is read. The leaderboard reports the payment status and the transaction hash.
+submitted just before the deadline reach the queue. The duty also waits while
+any run submitted before the deadline is still being verified, because that run
+can still win. The leaderboard reports the payment status and the transaction hash.
 
 To enable payouts in a deployment, set `SURVIVOR_PAYOUTS_ENABLED=true` with
 the existing funded keeper signer and Starknet RPC configured for that network.

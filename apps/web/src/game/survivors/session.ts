@@ -24,7 +24,7 @@ import {
 } from './sim';
 
 import type { UseSignTypedDataArgs } from '@starknetfoundation/starknet-start-react';
-import { recordSurvivorRun } from './guest';
+import { savePendingRun, submitPendingRun, type PendingRun } from './guest';
 import {
   api,
   ApiError,
@@ -63,6 +63,8 @@ export function isSurviveMode(params: URLSearchParams) {
 }
 
 const STEP = 1 / SIM_HZ;
+/** How often the results screen asks whether a queued run is verified. */
+const VERIFY_POLL_MS = 4000;
 /** The HUD re-renders at this rate; the scene reads the run every frame. */
 const HUD_INTERVAL = 0.1;
 
@@ -87,9 +89,12 @@ export class SurvivorsSession {
   private clipPlayer: ClipPlayer | null = null;
   scoreResult:
     | (SurvivorFinish & { wallet: string })
+    | { verifying: true; wallet: string }
     | { error: string; wallet: string; retryable: boolean }
     | null = null;
   submitting = false;
+  /** Failed submissions in a row, which space out automatic retries. */
+  failures = 0;
 
   async submitScore(
     wallet: string,
@@ -103,43 +108,91 @@ export class SurvivorsSession {
       !ticket ||
       !replay ||
       this.submitting ||
-      (this.scoreResult && 'destroyed' in this.scoreResult) ||
+      (this.scoreResult && !('error' in this.scoreResult)) ||
       (this.run?.status !== 'fallen' && !this.atRankedLimit)
     )
       return;
     this.submitting = true;
-    this.scoreResult = null;
+    // A failed attempt's message stays on screen while this one runs.
     this.notify();
+    const pending = savePendingRun(
+      ticket.token,
+      replay.data(),
+      wallet,
+      walletId
+    );
     let authorized = false;
     try {
-      await api.authorizeSurvivor(wallet, sign);
+      // The API already holds a run it queued, so no new signature is needed.
+      if (!pending.accepted) await api.authorizeSurvivor(wallet, sign);
       authorized = true;
-      const result = await recordSurvivorRun(
-        ticket.token,
-        replay.data(),
-        wallet,
-        walletId
-      );
-      if (replay === this.replay) this.scoreResult = { ...result, wallet };
+      const outcome = await submitPendingRun(pending);
+      if (replay === this.replay) {
+        this.failures = 0;
+        if (outcome === 'verifying') {
+          this.scoreResult = { verifying: true, wallet };
+          void this.followVerification(pending, replay, wallet);
+        } else this.scoreResult = { ...outcome, wallet };
+      }
     } catch (reason) {
-      if (replay === this.replay)
-        this.scoreResult = {
-          wallet,
-          retryable:
-            authorized &&
-            (!(reason instanceof ApiError) ||
-              reason.status >= 500 ||
-              reason.status === 429),
-          error:
-            reason instanceof Error
-              ? reason.message
-              : 'Could not record this run.',
-        };
+      if (replay === this.replay) {
+        this.failures++;
+        this.scoreResult = this.failure(reason, wallet, authorized);
+      }
     } finally {
       if (replay === this.replay) {
         this.submitting = false;
         this.notify();
       }
+    }
+  }
+
+  private failure(reason: unknown, wallet: string, authorized: boolean) {
+    return {
+      wallet,
+      retryable:
+        authorized &&
+        (!(reason instanceof ApiError) ||
+          reason.status >= 500 ||
+          reason.status === 429),
+      error:
+        reason instanceof Error ? reason.message : 'Could not record this run.',
+    };
+  }
+
+  /**
+   * Check on a run the API queued until it is recorded or rejected. Checking
+   * needs no wallet session, so a long verification can outlast one.
+   */
+  private async followVerification(
+    pending: PendingRun,
+    replay: RankedReplay,
+    wallet: string
+  ) {
+    let delay = VERIFY_POLL_MS;
+    while (replay === this.replay) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (replay !== this.replay) return;
+      try {
+        const outcome = await submitPendingRun(pending);
+        if (replay !== this.replay) return;
+        if (outcome === 'verifying') {
+          delay = VERIFY_POLL_MS;
+          continue;
+        }
+        this.scoreResult = { ...outcome, wallet };
+      } catch (reason) {
+        if (replay !== this.replay) return;
+        const failure = this.failure(reason, wallet, true);
+        // A dropped connection only slows the checks down.
+        if (failure.retryable && !(reason instanceof ApiError)) {
+          delay = Math.min(delay * 2, 30_000);
+          continue;
+        }
+        this.scoreResult = failure;
+      }
+      this.notify();
+      return;
     }
   }
 
@@ -179,6 +232,7 @@ export class SurvivorsSession {
     const ranked = this.ticket;
     this.submitting = false;
     this.scoreResult = null;
+    this.failures = 0;
     this.replay = ranked ? new RankedReplay() : null;
     const preview =
       !ranked && import.meta.env.DEV ? params.get('survivePreview') : null;

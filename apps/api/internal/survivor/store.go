@@ -10,7 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,8 +20,15 @@ var (
 	ErrTicket  = errors.New("this run is unavailable or has been replaced")
 	ErrOverlap = errors.New("a Survivor round is already open")
 	ErrReplay  = errors.New("the run could not be verified")
-	ErrBusy    = errors.New("another run is being verified; please retry")
+	ErrBusy    = errors.New("too many runs are waiting for verification; please retry")
 	ErrNoClip  = errors.New("this run has no death clip")
+	// ErrVerifying reports a run that is queued or being verified.
+	ErrVerifying = errors.New("your run is being verified; long runs can take a few minutes")
+	// ErrUnverified reports a run the verifier could not finish checking. It
+	// is kept so it can be checked again.
+	ErrUnverified = errors.New("your run could not be checked yet; it is kept and will be checked again")
+	// ErrQueueFull reports a wallet with too many runs waiting or failing.
+	ErrQueueFull = errors.New("this wallet has too many runs waiting for verification; please retry later")
 )
 
 type Round struct {
@@ -33,6 +40,10 @@ type Round struct {
 	TransactionHash string    `json:"transactionHash,omitempty"`
 	PreviousID      *int64    `json:"previousId,omitempty"`
 	Winner          *Entry    `json:"winner"`
+	// Verifying counts runs that arrived before the deadline and are still
+	// being verified. Until it is zero, a closed round's winner can change
+	// and its prize is not paid.
+	Verifying int `json:"verifying,omitempty"`
 }
 
 type Upgrade struct {
@@ -86,10 +97,20 @@ type Store struct {
 	Network string
 	Now     func() time.Time
 	Verify  func(context.Context, uint32, []byte, int64) (RunResult, error)
+	// IsOutis checks a wallet's account class onchain. When it is nil, no
+	// run is recorded as Outis.
+	IsOutis func(context.Context, string) (bool, error)
+
+	mu     sync.Mutex
+	notify chan struct{}
+	wake   chan struct{}
 }
 
 func NewStore(db *sql.DB, network string) *Store {
-	return &Store{DB: db, Network: network, Now: time.Now, Verify: verifyReplay}
+	return &Store{
+		DB: db, Network: network, Now: time.Now, Verify: verifyReplay,
+		notify: make(chan struct{}), wake: make(chan struct{}, 1),
+	}
 }
 
 func (s *Store) Open(ctx context.Context, deadline time.Time) (int64, error) {
@@ -146,8 +167,9 @@ func (s *Store) Board(ctx context.Context, id int64) (Board, error) {
 	var duration *int
 	var winnerUpgrades []byte
 	err = tx.QueryRowContext(ctx, `SELECT id,deadline,leader_wallet,coalesce(leader_wallet_kind,''),leading_destroyed,leader_duration_seconds,leader_upgrades,prize_amount,
-        (SELECT MAX(old.id) FROM survivor_rounds old WHERE old.network=survivor_rounds.network AND old.id<survivor_rounds.id)
-        FROM survivor_rounds WHERE network=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1`, s.Network, id, id).Scan(&r.ID, &deadline, &wallet, &winnerKind, &score, &duration, &winnerUpgrades, &r.PrizeAmount, &r.PreviousID)
+        (SELECT MAX(old.id) FROM survivor_rounds old WHERE old.network=survivor_rounds.network AND old.id<survivor_rounds.id),
+        (SELECT COUNT(*) FROM survivor_submissions q WHERE q.round_id=survivor_rounds.id AND q.status='queued')
+        FROM survivor_rounds WHERE network=? AND (?=0 OR id=?) ORDER BY id DESC LIMIT 1`, s.Network, id, id).Scan(&r.ID, &deadline, &wallet, &winnerKind, &score, &duration, &winnerUpgrades, &r.PrizeAmount, &r.PreviousID, &r.Verifying)
 	if errors.Is(err, sql.ErrNoRows) && id == 0 {
 		b.Entries, err = s.standings(ctx, tx, 0)
 		return b, err
@@ -323,95 +345,6 @@ func (s *Store) admission(ctx context.Context, token, wallet string, digest []by
 // WalletKind names the wallet that submitted a run, such as "outis". It
 // returns an empty string when the wallet is unknown.
 type WalletKind func(ctx context.Context, wallet string) (string, error)
-
-func (s *Store) Finish(ctx context.Context, token, wallet string, replay []byte, walletKind WalletKind) (Finished, error) {
-	if len(token) != 64 && len(token) != 128 {
-		return Finished{}, ErrTicket
-	}
-	// Canonical lowercase encoding gives every ticket exactly one receipt key.
-	if strings.ToLower(token) != token {
-		return Finished{}, ErrTicket
-	}
-	digest := sha256.Sum256([]byte(token))
-	a, err := s.admission(ctx, token, wallet, digest[:])
-	if err != nil {
-		return Finished{}, err
-	}
-	if a.score.Valid {
-		return s.finished(ctx, s.DB, digest[:], wallet)
-	}
-	now := s.Now()
-
-	verified, err := s.Verify(ctx, a.seed, replay, now.UnixMilli()-a.started)
-	if err != nil {
-		return Finished{}, err
-	}
-	kind := ""
-	if !guest(wallet) {
-		kind, err = walletKind(ctx, wallet)
-		if err != nil {
-			return Finished{}, err
-		}
-	}
-	upgrades, err := json.Marshal(verified.Upgrades)
-	if err != nil {
-		return Finished{}, err
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Finished{}, err
-	}
-	defer tx.Rollback()
-	// A late replay still belongs on the all-time board. The daily winner is frozen.
-	if s.Now().Unix() >= a.deadline {
-		a.roundID = 0
-	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO survivor_runs(ticket_hash,network,round_id,player,destroyed,duration_seconds,upgrades,outis,wallet_kind)
-        VALUES(?,?,nullif(?,0),?,?,?,?,?,nullif(?,''))
-        ON CONFLICT(ticket_hash) DO UPDATE SET round_id=excluded.round_id,destroyed=excluded.destroyed,
-        duration_seconds=excluded.duration_seconds,upgrades=excluded.upgrades,outis=excluded.outis,wallet_kind=excluded.wallet_kind
-        WHERE survivor_runs.player=excluded.player AND survivor_runs.network=excluded.network AND survivor_runs.destroyed IS NULL`,
-		digest[:], s.Network, a.roundID, wallet, verified.Destroyed, verified.DurationSeconds, string(upgrades), kind == "outis", kind)
-	if err != nil {
-		return Finished{}, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return Finished{}, err
-	}
-	if n == 0 {
-		// Another request recorded this ticket first.
-		return s.finished(ctx, tx, digest[:], wallet)
-	}
-	if a.roundID != 0 {
-		if _, err = tx.ExecContext(ctx, "UPDATE survivor_rounds SET submissions=submissions+1 WHERE id=?", a.roundID); err != nil {
-			return Finished{}, err
-		}
-		if !guest(wallet) {
-			if err = updateLeader(ctx, tx, digest[:]); err != nil {
-				return Finished{}, err
-			}
-		}
-	}
-	if len(verified.Clip) > maxClipBytes {
-		verified.Clip = nil
-	}
-	if verified.Clip != nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO survivor_clips(run_id,clip)
-            SELECT id,? FROM survivor_runs WHERE ticket_hash=?`, verified.Clip, digest[:])
-		if err != nil {
-			return Finished{}, err
-		}
-		if err = s.pruneClips(ctx, tx, wallet); err != nil {
-			return Finished{}, err
-		}
-	}
-	saved, err := s.finished(ctx, tx, digest[:], wallet)
-	if err != nil {
-		return Finished{}, err
-	}
-	return saved, tx.Commit()
-}
 
 // maxClipBytes bounds one stored death clip. A late-game clip is about 40 KB.
 const maxClipBytes = 128 * 1024

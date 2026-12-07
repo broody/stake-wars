@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"stakewars.com/api/internal/auth"
 	"stakewars.com/api/internal/starknet"
@@ -81,13 +82,44 @@ func (s *server) finishSurvivorRun(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, 503, "Survivor unavailable", "wallet verification is unavailable")
 		return
 	}
-	score, err := s.survivors.Finish(r.Context(), input.Token, session.WalletAddress, input.Replay, survivor.DetectWallet(s.dependencies.SurvivorAccounts.IsOutis, input.WalletID))
+	score, err := s.survivors.Submit(r.Context(), input.Token, session.WalletAddress, input.Replay, input.WalletID)
+	if errors.Is(err, survivor.ErrVerifying) {
+		// Most runs verify in a few seconds, so wait for them here. The wait
+		// stays inside the server's 30-second write timeout.
+		score, err = s.survivors.Wait(r.Context(), input.Token, session.WalletAddress, finishWait)
+	}
 	if err != nil {
 		s.survivorError(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, score)
+}
+
+// finishWait is how long a finish request waits for the verifier.
+var finishWait = 20 * time.Second
+
+// survivorRunStatus reports a submitted run without a wallet session, so a
+// client can follow a long verification after its session expires.
+func (s *server) survivorRunStatus(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeProblem(w, 400, "invalid request", "a run ticket is required")
+		return
+	}
+	status, err := s.survivors.Status(r.Context(), input.Token)
+	if errors.Is(err, survivor.ErrTicket) {
+		writeProblem(w, 404, "run not found", "no run was submitted with this ticket")
+		return
+	}
+	if err != nil {
+		s.survivorError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, status)
 }
 
 // survivorClip serves a run's death clip as the verifier wrote it: gzipped
@@ -248,6 +280,13 @@ func (s *server) attachSurvivorWallet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"wallet": session.WalletAddress})
 }
 
+// survivorVerifyingTitle marks a run that is queued or being verified. The
+// game looks for it to tell this 503 apart from an outage.
+const survivorVerifyingTitle = "verifying run"
+
+// survivorUnverifiedTitle marks a run the verifier could not finish checking.
+const survivorUnverifiedTitle = "run unverified"
+
 func (s *server) survivorError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, survivor.ErrName), errors.Is(err, survivor.ErrGuest):
@@ -262,8 +301,19 @@ func (s *server) survivorError(w http.ResponseWriter, r *http.Request, err error
 		writeProblem(w, 409, "name changed", err.Error())
 	case errors.Is(err, survivor.ErrClosed):
 		writeProblem(w, 409, "round closed", err.Error())
+	case errors.Is(err, survivor.ErrVerifying):
+		// Clients already retry a 503, and a retry only checks on the queued run.
+		w.Header().Set("Retry-After", "5")
+		writeProblem(w, 503, survivorVerifyingTitle, err.Error())
+	case errors.Is(err, survivor.ErrUnverified):
+		// Deployed clients keep a run on 409 and do not retry it every few
+		// seconds, which suits a run that is waiting to be requeued.
+		writeProblem(w, 409, survivorUnverifiedTitle, err.Error())
+	case errors.Is(err, survivor.ErrQueueFull):
+		w.Header().Set("Retry-After", "60")
+		writeProblem(w, 429, "too many runs", err.Error())
 	case errors.Is(err, survivor.ErrBusy):
-		w.Header().Set("Retry-After", "2")
+		w.Header().Set("Retry-After", "30")
 		writeProblem(w, 503, "verifier busy", err.Error())
 	default:
 		slog.ErrorContext(r.Context(), "Survivor request failed", "error", err)

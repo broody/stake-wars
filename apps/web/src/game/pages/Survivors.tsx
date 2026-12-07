@@ -197,6 +197,12 @@ export function Survivors() {
     ? formatStrk(BigInt(round.prizeAmount)) + ' STRK'
     : '';
   const winner = round?.closed ? round.winner : null;
+  // Runs that arrived before the deadline can still change a closed round.
+  const verifying = round?.closed ? (round.verifying ?? 0) : 0;
+  const verifyingNote =
+    verifying === 1
+      ? 'One run that arrived before the deadline is still being verified. The winner is final once it is checked.'
+      : `${verifying} runs that arrived before the deadline are still being verified. The winner is final once they are checked.`;
   const showPrizeColumn = scope === 'round' && Boolean(winner && prize);
   const standings = board?.entries ?? [];
   // The winning wallet can rank below the public top 100 when guests fill it.
@@ -301,13 +307,23 @@ export function Survivors() {
                     role="status"
                     className="min-w-0 self-center text-body text-fg-secondary"
                   >
-                    {round.closed && !winner ? (
+                    {verifying ? (
+                      verifyingNote
+                    ) : verifying ? (
+                      <p className="mt-3 text-body text-fg-secondary">
+                        {verifyingNote}
+                      </p>
+                    ) : round.closed && !winner ? (
                       'No wallet submitted a score for this prize.'
                     ) : (
                       <PrizeEligibility />
                     )}
                   </p>
                 </div>
+              ) : verifying ? (
+                <p className="mt-3 text-body text-fg-secondary">
+                  {verifyingNote}
+                </p>
               ) : round.closed && !winner ? (
                 <p className="mt-3 text-body text-fg-secondary">
                   {prize

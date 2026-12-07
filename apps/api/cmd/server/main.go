@@ -83,7 +83,9 @@ func run() error {
 		configuration.StarknetChainID,
 	)
 	var operatorSyncWorker *beacon.Worker
+	survivorAccounts := starknet.NewChainClient(configuration.StarknetRPCURL)
 	survivorStore := survivor.NewStore(db, configuration.StarknetChainID)
+	survivorStore.IsOutis = survivorAccounts.IsOutis
 	maintenanceDuties := []beacon.Duty{survivorStore}
 	if beaconReader != nil {
 		maintenanceDuties = append(maintenanceDuties, beaconProjector)
@@ -243,9 +245,10 @@ func run() error {
 		Handler: api.NewHandler(api.Dependencies{
 			DB:                 db,
 			Auth:               authService,
-			SurvivorAccounts:   starknet.NewChainClient(configuration.StarknetRPCURL),
+			SurvivorAccounts:   survivorAccounts,
 			SurvivorSignatures: verifier,
 			SurvivorPayouts:    configuration.SurvivorPayouts,
+			Survivors:          survivorStore,
 			Torii:              toriiGateway,
 			Images:             imageService,
 			BeaconImages:       beaconImageService,
@@ -310,6 +313,22 @@ func run() error {
 			}
 		}()
 	}
+	// Submitted Survivor runs are verified one at a time in the background.
+	verifierDone := make(chan struct{})
+	defer func() {
+		stop()
+		select {
+		case <-verifierDone:
+		case <-time.After(shutdownPeriod):
+			slog.Error("Survivor verifier shutdown timed out")
+		}
+	}()
+	go func() {
+		defer close(verifierDone)
+		if err := survivorStore.RunVerifier(ctx); err != nil {
+			slog.ErrorContext(ctx, "Survivor verifier stopped", "error", err)
+		}
+	}()
 	serverErrors := make(chan error, 1)
 	go func() {
 		slog.Info("API listening", "address", server.Addr)

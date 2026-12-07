@@ -22,6 +22,13 @@ export const actionMarker = 255;
 export const rerollAction = 3;
 export const supplyAction = 4;
 
+/**
+ * A replay the simulation cannot play: wrong length, an action the menu does
+ * not allow, or a run that does not end. The verifier reports it as invalid.
+ * Any other exception is a bug in the verifier, and the API retries it.
+ */
+export class ReplayError extends Error {}
+
 export function applyAction(run: Run, action: number) {
   if (action === supplyAction && run.status === 'supply') closeSupply(run);
   else if (
@@ -98,18 +105,18 @@ export function scoreReplay(
     const x = bytes[i],
       y = bytes[i + 1];
     if (y === undefined || ticks >= MAX_RANKED_TICKS)
-      throw new Error('Invalid replay length');
+      throw new ReplayError('Invalid replay length');
     if (x === actionMarker) {
-      if (!applyAction(run, y)) throw new Error('Invalid choice');
+      if (!applyAction(run, y)) throw new ReplayError('Invalid choice');
     } else {
       if (y === actionMarker || run.status !== 'playing')
-        throw new Error('Invalid movement');
+        throw new ReplayError('Invalid movement');
       move(run, x, y);
       ticks++;
     }
   }
   if (run.status !== 'fallen' && ticks !== MAX_RANKED_TICKS)
-    throw new Error('Incomplete run');
+    throw new ReplayError('Incomplete run');
   const clip: DeathClip | undefined =
     clipStart && run.status === 'fallen'
       ? {

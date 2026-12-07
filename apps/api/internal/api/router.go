@@ -39,17 +39,20 @@ type Dependencies struct {
 		VerifySurvivorMessage(context.Context, string, json.RawMessage, []string) (bool, error)
 	}
 	SurvivorPayouts bool
-	DB              *sql.DB
-	Auth            *auth.Service
-	Config          PublicConfig
-	AllowedOrigins  []string
-	Torii           *ToriiGateway
-	Images          *images.Service
-	BeaconImages    *images.BeaconService
-	Beacon          beaconReader
-	BeaconHistory   beaconHistoryReader
-	NetworkStats    networkstats.Reader
-	Staking         StakingReader
+	// Survivors is the Survivor store whose verifier runs in the background.
+	// When it is nil, the handler builds its own store without one.
+	Survivors      *survivor.Store
+	DB             *sql.DB
+	Auth           *auth.Service
+	Config         PublicConfig
+	AllowedOrigins []string
+	Torii          *ToriiGateway
+	Images         *images.Service
+	BeaconImages   *images.BeaconService
+	Beacon         beaconReader
+	BeaconHistory  beaconHistoryReader
+	NetworkStats   networkstats.Reader
+	Staking        StakingReader
 }
 
 // StakingReader serves the cached Starknet staking snapshot and history.
@@ -68,7 +71,11 @@ type beaconHistoryReader interface {
 
 // NewHandler returns the API's HTTP routes.
 func NewHandler(dependencies Dependencies) http.Handler {
-	server := &server{dependencies: dependencies, survivors: survivor.NewStore(dependencies.DB, dependencies.Config.Network)}
+	survivors := dependencies.Survivors
+	if survivors == nil {
+		survivors = survivor.NewStore(dependencies.DB, dependencies.Config.Network)
+	}
+	server := &server{dependencies: dependencies, survivors: survivors}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.ready)
@@ -80,6 +87,7 @@ func NewHandler(dependencies Dependencies) http.Handler {
 		mux.HandleFunc("GET /v1/survivors/leaderboard", server.survivorLeaderboard)
 		mux.HandleFunc("POST /v1/survivors/runs", server.startSurvivorRun)
 		mux.HandleFunc("POST /v1/survivors/runs/finish", server.finishSurvivorRun)
+		mux.HandleFunc("POST /v1/survivors/runs/status", server.survivorRunStatus)
 		mux.HandleFunc("POST /v1/survivors/runs/wallet", server.attachSurvivorWallet)
 		mux.HandleFunc("GET /v1/survivors/runs/{run}/clip", server.survivorClip)
 		mux.HandleFunc("POST /v1/survivors/profile/wallet", server.setSurvivorWalletName)
