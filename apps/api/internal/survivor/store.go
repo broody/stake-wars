@@ -81,10 +81,15 @@ type Entry struct {
 }
 
 type Board struct {
-	PayoutsEnabled bool    `json:"payoutsEnabled"`
-	Network        string  `json:"network"`
-	Round          *Round  `json:"round"`
-	Entries        []Entry `json:"entries"`
+	PayoutsEnabled bool   `json:"payoutsEnabled"`
+	Network        string `json:"network"`
+	// FinalPrizeDeadline is the deadline of the last prize round, when one is
+	// set. PrizesEnded is true once that deadline has passed and no round is
+	// open. Runs after that count only in the all-time standings.
+	FinalPrizeDeadline *time.Time `json:"finalPrizeDeadline,omitempty"`
+	PrizesEnded        bool       `json:"prizesEnded"`
+	Round              *Round     `json:"round"`
+	Entries            []Entry    `json:"entries"`
 }
 
 type Ticket struct {
@@ -100,6 +105,9 @@ type Store struct {
 	// IsOutis checks a wallet's account class onchain. When it is nil, no
 	// run is recorded as Outis.
 	IsOutis func(context.Context, string) (bool, error)
+	// FinalPrizeDeadline stops the daily rollover. No round opens with a
+	// deadline after it. The zero time means prize rounds never end.
+	FinalPrizeDeadline time.Time
 
 	mu     sync.Mutex
 	notify chan struct{}
@@ -159,6 +167,9 @@ func (s *Store) Board(ctx context.Context, id int64) (Board, error) {
 		return b, err
 	}
 	defer tx.Rollback()
+	if err = s.prizeTerms(ctx, tx, &b, now); err != nil {
+		return b, err
+	}
 	var r Round
 	var deadline int64
 	var wallet sql.NullString
@@ -213,8 +224,31 @@ type standingsReader interface {
 }
 
 func (s *Store) AllTime(ctx context.Context) (Board, error) {
-	entries, err := s.standings(ctx, s.DB, 0)
-	return Board{Network: s.Network, Entries: entries}, err
+	b := Board{Network: s.Network}
+	if err := s.prizeTerms(ctx, s.DB, &b, s.Now()); err != nil {
+		return b, err
+	}
+	var err error
+	b.Entries, err = s.standings(ctx, s.DB, 0)
+	return b, err
+}
+
+// prizeTerms reports when prize rounds end. An operator can still open a
+// round by hand after the final deadline, so prizes count as ended only while
+// no round is open.
+func (s *Store) prizeTerms(ctx context.Context, db rowQuerier, b *Board, now time.Time) error {
+	if s.FinalPrizeDeadline.IsZero() {
+		return nil
+	}
+	final := s.FinalPrizeDeadline.UTC()
+	b.FinalPrizeDeadline = &final
+	if now.Before(final) {
+		return nil
+	}
+	var open bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM survivor_rounds WHERE network=? AND deadline>?)", s.Network, now.Unix()).Scan(&open)
+	b.PrizesEnded = !open
+	return err
 }
 
 func (s *Store) standings(ctx context.Context, db standingsReader, roundID int64) ([]Entry, error) {

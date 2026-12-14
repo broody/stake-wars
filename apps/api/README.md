@@ -342,6 +342,14 @@ payouts are first enabled, it also pays every earlier closed round that has a
 winner and no payment yet. Keep the keeper account funded with enough STRK for
 every prize it owes plus fees.
 
+To end the daily prizes, set `SURVIVOR_FINAL_PRIZE_DEADLINE` to the deadline
+of the last round the keeper can pay, in RFC3339 (for example
+`2026-12-21T03:00:00Z`). Use a real round deadline, which is 03:00 UTC. The
+round with that deadline opens and pays as usual, and no round opens after it.
+The leaderboard then reports `prizesEnded: true` and the deadline as
+`finalPrizeDeadline`. New runs count only in the all-time standings. To fund
+more days, top up the keeper and move the deadline later.
+
 The normal API build (`pnpm --filter @stakewars/api build`) bundles the web
 simulation into the API Docker context. Build the frontend and API from the same
 gameplay revision and release balance changes between prize rounds. A single

@@ -563,3 +563,106 @@ it('plays a score’s death replay from its row and from a shared link', async (
     act(() => missing.root.unmount());
   }
 });
+
+it('shows that prizes are over and defaults to all-time standings once the final round closes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const winner = {
+    wallet: '0x752e68be9006078d9226b0992eb0216d231eb3f4232bce3189fd2616af13d02',
+    walletKind: 'outis',
+    name: 'Final Pilot',
+    destroyed: 900,
+    durationSeconds: 600,
+    upgrades: [],
+  };
+  const board = {
+    network: config.starknetChainId,
+    payoutsEnabled: true,
+    finalPrizeDeadline: '2026-12-21T03:00:00Z',
+    prizesEnded: true,
+    round: {
+      id: 30,
+      closed: true,
+      deadline: '2026-12-21T03:00:00Z',
+      winner,
+      prizeAmount: '100000000000000000000',
+      paymentStatus: 'succeeded',
+      transactionHash: '0xfinal',
+    },
+    entries: [winner],
+  };
+  const getBoard = vi.mocked(api.getSurvivorBoard);
+  getBoard.mockReset();
+  getBoard.mockResolvedValue(board);
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <Survivors />
+        </MemoryRouter>
+      )
+    );
+    const text = node.textContent ?? '';
+    expect(text).toContain('Daily prizes ended');
+    expect(text).toContain('The daily prizes are over');
+    expect(text).toContain('Round 30 was the last prize round');
+    expect(text).toContain('Final Pilot');
+    expect(text).toContain('Paid 100 STRK');
+    expect(text).not.toContain('compete for the daily prize');
+    // New runs only join the all-time standings, so that view loads first.
+    expect(getBoard).toHaveBeenCalledWith(expect.anything(), undefined, true);
+    expect(text).toContain('Final round');
+    // Play stays available.
+    const play = [...node.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Play'
+    );
+    expect(play?.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it('labels the final prize round before it closes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const getBoard = vi.mocked(api.getSurvivorBoard);
+  getBoard.mockReset();
+  getBoard.mockResolvedValue({
+    network: config.starknetChainId,
+    payoutsEnabled: true,
+    finalPrizeDeadline: '2099-01-01T00:00:00Z',
+    prizesEnded: false,
+    round: {
+      id: 30,
+      deadline: '2099-01-01T00:00:00Z',
+      closed: false,
+      winner: null,
+      prizeAmount: '100000000000000000000',
+    },
+    entries: [],
+  });
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <Survivors />
+        </MemoryRouter>
+      )
+    );
+    const text = node.textContent ?? '';
+    expect(text).toContain('Final round 30 / Open');
+    expect(text).toContain('FINAL PRIZE');
+    expect(text).not.toContain('The daily prizes are over');
+    expect(getBoard).not.toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      true
+    );
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

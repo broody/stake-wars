@@ -18,8 +18,9 @@ func NextDailyDeadline(now time.Time) time.Time {
 }
 
 // Reconcile opens the next daily prize round when the latest one's deadline
-// passes. It does this whether or not the closed round had a winner. It also
-// drops old failed replays.
+// passes. It does this whether or not the closed round had a winner, and stops
+// once the next deadline would fall after FinalPrizeDeadline. It also drops old
+// failed replays.
 func (s *Store) Reconcile(ctx context.Context) error {
 	if err := s.rollOver(ctx, s.Now()); err != nil {
 		return err
@@ -45,6 +46,9 @@ func (s *Store) rollOver(ctx context.Context, now time.Time) error {
 	if next.Sub(time.Unix(previous, 0)) < 24*time.Hour {
 		// An operator may have used an off-schedule deadline for the first round.
 		next = next.AddDate(0, 0, 1)
+	}
+	if !s.FinalPrizeDeadline.IsZero() && next.After(s.FinalPrizeDeadline) {
+		return nil
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO survivor_rounds(network,deadline,prize_amount)
         SELECT network,?,prize_amount FROM survivor_rounds AS previous

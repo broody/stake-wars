@@ -122,3 +122,65 @@ func TestRolloverOnDailyCutoff(t *testing.T) {
 		})
 	}
 }
+
+// The final round opens as usual. Once it closes no round opens, new runs get
+// all-time tickets, and the board says prizes have ended.
+func TestRolloverStopsAfterFinalPrize(t *testing.T) {
+	ctx := t.Context()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "final.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db, "SN_SEPOLIA")
+	first := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	final := first.Add(24 * time.Hour)
+	store.FinalPrizeDeadline = final
+	now := first.Add(-time.Minute)
+	store.Now = func() time.Time { return now }
+	if _, err = store.Open(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	board, err := store.Board(ctx, 0)
+	if err != nil || board.PrizesEnded || board.FinalPrizeDeadline == nil || !board.FinalPrizeDeadline.Equal(final) {
+		t.Fatal(board, err)
+	}
+
+	now = first
+	board, err = store.Board(ctx, 0)
+	if err != nil || board.Round == nil || !board.Round.Deadline.Equal(final) || board.Round.Closed || board.PrizesEnded {
+		t.Fatal("the final round should open on schedule", board, err)
+	}
+	finalID := board.Round.ID
+
+	now = final.Add(time.Hour)
+	if err = store.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	board, err = store.Board(ctx, 0)
+	if err != nil || board.Round == nil || board.Round.ID != finalID || !board.Round.Closed || !board.PrizesEnded {
+		t.Fatal("no round should open after the final one", board, err)
+	}
+	all, err := store.AllTime(ctx)
+	if err != nil || !all.PrizesEnded || all.FinalPrizeDeadline == nil {
+		t.Fatal(all, err)
+	}
+	ticket, err := store.Start(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := hex.DecodeString(ticket.Token)
+	if err != nil || binary.BigEndian.Uint64(payload[:8]) != 0 {
+		t.Fatal("runs after the final prize should get all-time tickets", err)
+	}
+
+	// A round an operator opens by hand afterwards still runs, and prizes no
+	// longer count as ended while it is open.
+	if _, err = store.Open(ctx, NextDailyDeadline(now).Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	board, err = store.Board(ctx, 0)
+	if err != nil || board.Round.ID == finalID || board.Round.Closed || board.PrizesEnded {
+		t.Fatal(board, err)
+	}
+}

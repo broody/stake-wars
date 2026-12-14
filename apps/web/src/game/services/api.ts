@@ -263,6 +263,13 @@ export interface SurvivorEntry {
 export interface SurvivorBoard {
   network: string;
   payoutsEnabled: boolean;
+  /** The deadline of the last prize round, when one is set. */
+  finalPrizeDeadline?: string;
+  /**
+   * The final prize round has closed and no round is open. Runs from then on
+   * count only in the all-time standings.
+   */
+  prizesEnded?: boolean;
   round: {
     id: number;
     deadline: string;

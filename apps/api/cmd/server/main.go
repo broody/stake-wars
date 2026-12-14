@@ -86,6 +86,7 @@ func run() error {
 	survivorAccounts := starknet.NewChainClient(configuration.StarknetRPCURL)
 	survivorStore := survivor.NewStore(db, configuration.StarknetChainID)
 	survivorStore.IsOutis = survivorAccounts.IsOutis
+	survivorStore.FinalPrizeDeadline = configuration.SurvivorFinalPrizeDeadline
 	maintenanceDuties := []beacon.Duty{survivorStore}
 	if beaconReader != nil {
 		maintenanceDuties = append(maintenanceDuties, beaconProjector)

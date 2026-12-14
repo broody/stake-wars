@@ -41,6 +41,7 @@ type Config struct {
 	BeaconSystemAddress        string
 	BeaconKeeper               bool
 	SurvivorPayouts            bool
+	SurvivorFinalPrizeDeadline time.Time
 	AllowedOrigins             []string
 	ControlSystemAddress       string
 	SupplyDropSystemAddress    string
@@ -100,6 +101,13 @@ func Load() (Config, error) {
 	}
 	if supplyDropSystemAddress == "" && !survivorPayouts && (supplyDropKeeperAccount != "" || supplyDropKeeperPrivateKey != "") {
 		return Config{}, fmt.Errorf("a keeper signer requires a SupplyDrop system or enabled Survivor payouts")
+	}
+	var survivorFinalPrizeDeadline time.Time
+	if raw := strings.TrimSpace(os.Getenv("SURVIVOR_FINAL_PRIZE_DEADLINE")); raw != "" {
+		survivorFinalPrizeDeadline, err = time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SURVIVOR_FINAL_PRIZE_DEADLINE must be an RFC3339 time")
+		}
 	}
 	if survivorPayouts && strings.TrimSpace(os.Getenv("STARKNET_RPC_URL")) == "" {
 		return Config{}, fmt.Errorf("SURVIVOR_PAYOUTS_ENABLED requires STARKNET_RPC_URL")
@@ -167,6 +175,7 @@ func Load() (Config, error) {
 		BeaconSystemAddress:        beaconSystemAddress,
 		BeaconKeeper:               beaconKeeper,
 		SurvivorPayouts:            survivorPayouts,
+		SurvivorFinalPrizeDeadline: survivorFinalPrizeDeadline,
 		AllowedOrigins:             origins,
 		ControlSystemAddress:       strings.TrimSpace(os.Getenv("CONTROL_SYSTEM_ADDRESS")),
 		SupplyDropSystemAddress:    supplyDropSystemAddress,

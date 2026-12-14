@@ -13,6 +13,9 @@ primary_region = "sjc"
   PORT = "8080"
   STARKNET_CHAIN_ID = "SN_MAIN"
   SURVIVOR_PAYOUTS_ENABLED = "true"
+  # The keeper's STRK covers the daily prizes through this round. No round opens after it.
+  # It must be a round deadline (03:00 UTC).
+  SURVIVOR_FINAL_PRIZE_DEADLINE = "2026-12-21T03:00:00Z"
   CONTROL_SYSTEM_ADDRESS = "0x0769d1726f0421cf5ef9e91f28f3b4b1ba9f818ce0c5f3a5e99202ee1913c5e0"
   TORII_DB_DIR = "/data/torii"
   TORII_CORS_ORIGINS = "https://stakewars.gg,https://play.stakewars.gg"

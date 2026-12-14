@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadUsesConfigurableImageLimit(t *testing.T) {
 	t.Setenv("MAX_IMAGE_BYTES", "4194304")
@@ -170,5 +173,17 @@ func TestLoadRequiresCompleteImageStorageConfiguration(t *testing.T) {
 	}
 	if !configuration.ImageStorageEnabled() {
 		t.Fatal("expected image storage to be enabled")
+	}
+}
+
+func TestSurvivorFinalPrizeDeadline(t *testing.T) {
+	t.Setenv("SURVIVOR_FINAL_PRIZE_DEADLINE", "2026-12-21T03:00:00Z")
+	cfg, err := Load()
+	if err != nil || !cfg.SurvivorFinalPrizeDeadline.Equal(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("final prize deadline = %v, %v", cfg.SurvivorFinalPrizeDeadline, err)
+	}
+	t.Setenv("SURVIVOR_FINAL_PRIZE_DEADLINE", "Dec 21")
+	if _, err = Load(); err == nil {
+		t.Fatal("an unparseable final prize deadline should be refused")
 	}
 }

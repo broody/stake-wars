@@ -6,6 +6,8 @@ import {
   ExternalLink,
   Callout,
   PageTitle,
+  Panel,
+  PanelSection,
   Eyebrow,
   SectionHeading,
   SegmentedControl,
@@ -55,7 +57,9 @@ export function Survivors() {
   const [starting, setStarting] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null);
-  const [scope, setScope] = useState<'round' | 'all'>('round');
+  // Unset until the player picks a period. It then defaults to all time once
+  // prizes have ended, because new runs no longer join a round.
+  const [scope, setScope] = useState<'round' | 'all' | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(Date.now);
   const [params, setParams] = useSearchParams();
@@ -131,7 +135,10 @@ export function Survivors() {
         if (controller.signal.aborted) return;
         if (next.network !== config.starknetChainId)
           throw new Error('The leaderboard is on a different network.');
-        if (scope === 'all' && next.round) {
+        const allTime =
+          scope === 'all' ||
+          (scope === null && Boolean(next.prizesEnded) && !viewedRound);
+        if (allTime && next.round) {
           const all = await api.getSurvivorBoard(
             controller.signal,
             undefined,
@@ -164,6 +171,13 @@ export function Survivors() {
   }, [refresh, viewedRound, scope]);
 
   const round = board?.round;
+  const ended = Boolean(board?.prizesEnded && !viewedRound);
+  const view = scope ?? (ended ? 'all' : 'round');
+  const finalRound = Boolean(
+    round &&
+      board?.finalPrizeDeadline &&
+      Date.parse(round.deadline) === Date.parse(board.finalPrizeDeadline)
+  );
   const deadline = round && !round.closed ? Date.parse(round.deadline) : 0;
   useEffect(() => {
     if (!deadline) return;
@@ -203,11 +217,11 @@ export function Survivors() {
     verifying === 1
       ? 'One run that arrived before the deadline is still being verified. The winner is final once it is checked.'
       : `${verifying} runs that arrived before the deadline are still being verified. The winner is final once they are checked.`;
-  const showPrizeColumn = scope === 'round' && Boolean(winner && prize);
+  const showPrizeColumn = view === 'round' && Boolean(winner && prize);
   const standings = board?.entries ?? [];
   // The winning wallet can rank below the public top 100 when guests fill it.
   const rows =
-    scope === 'round' &&
+    view === 'round' &&
     winner?.wallet &&
     !standings.some(
       (entry) =>
@@ -226,8 +240,14 @@ export function Survivors() {
           <div className="relative py-6 md:w-1/2 md:py-10">
             {round && !error && (
               <Eyebrow tone="accent" className="uppercase">
-                Round {round.id} /{' '}
-                {round.closed ? 'Closed' : open ? 'Open' : 'Finalizing'}
+                {ended ? (
+                  'Daily prizes ended'
+                ) : (
+                  <>
+                    {finalRound ? 'Final round' : 'Round'} {round.id} /{' '}
+                    {round.closed ? 'Closed' : open ? 'Open' : 'Finalizing'}
+                  </>
+                )}
               </Eyebrow>
             )}
             <PageTitle className="mt-3">Core Survivors</PageTitle>
@@ -273,12 +293,19 @@ export function Survivors() {
             </p>
           ) : !round ? (
             <p className="mt-3 text-body text-fg-muted">No open prize round.</p>
+          ) : ended ? (
+            <PrizesEnded
+              round={round}
+              prize={prize}
+              payoutsEnabled={board.payoutsEnabled}
+              verifyingNote={verifying ? verifyingNote : ''}
+            />
           ) : (
             <>
               <div className="flex items-center gap-3 whitespace-nowrap sm:gap-8">
                 {prize && (
                   <Stat
-                    label="DAILY PRIZE"
+                    label={finalRound ? 'FINAL PRIZE' : 'DAILY PRIZE'}
                     value={prize}
                     emphasis
                     className="p-0"
@@ -316,7 +343,7 @@ export function Survivors() {
                     ) : round.closed && !winner ? (
                       'No wallet submitted a score for this prize.'
                     ) : (
-                      <PrizeEligibility />
+                      <PrizeEligibility final={finalRound} />
                     )}
                   </p>
                 </div>
@@ -341,7 +368,7 @@ export function Survivors() {
         </section>
         <section className="mt-8" aria-label="Leaderboard">
           <SectionHeading title="Leaderboard">
-            {round?.closed && !error && (
+            {round?.closed && view === 'round' && !error && (
               <p className="text-caption text-fg-muted">
                 Closed{' '}
                 <time dateTime={round.deadline}>
@@ -363,10 +390,13 @@ export function Survivors() {
             <SegmentedControl
               label="Leaderboard period"
               className="mt-3 w-fit"
-              value={scope}
+              value={view}
               onChange={setScope}
               options={[
-                { value: 'round', label: 'This round' },
+                {
+                  value: 'round',
+                  label: ended ? 'Final round' : 'This round',
+                },
                 { value: 'all', label: 'All time' },
               ]}
             />
@@ -398,7 +428,7 @@ export function Survivors() {
                   <tbody>
                     {rows.map((entry, i) => {
                       const isWinner =
-                        scope === 'round' &&
+                        view === 'round' &&
                         winner &&
                         entry.wallet &&
                         winner.wallet &&
@@ -568,13 +598,84 @@ export function Survivors() {
   );
 }
 
-function PrizeEligibility() {
+/** What the page shows in place of the prize round once prizes have ended. */
+function PrizesEnded({
+  round,
+  prize,
+  payoutsEnabled,
+  verifyingNote,
+}: {
+  round: NonNullable<SurvivorBoard['round']>;
+  prize: string;
+  payoutsEnabled: boolean;
+  verifyingNote: string;
+}) {
+  const winner = round.winner;
+  return (
+    <Panel tone="strong" aria-labelledby="survivor-prizes-ended">
+      <PanelSection>
+        <h2
+          id="survivor-prizes-ended"
+          className="text-heading font-bold text-fg"
+        >
+          The daily prizes are over
+        </h2>
+        <p className="mt-2 text-body text-fg-secondary">
+          Round {round.id} was the last prize round. It closed on{' '}
+          <time dateTime={round.deadline}>
+            {new Date(round.deadline).toLocaleString(undefined, {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+              timeZone: 'UTC',
+            })}{' '}
+            UTC
+          </time>
+          . Thanks to everyone who played.
+        </p>
+        <p className="mt-2 text-body text-fg-secondary">
+          You can keep playing. New scores go on the all-time leaderboard, and
+          no more prizes are paid.
+        </p>
+      </PanelSection>
+      <PanelSection>
+        {verifyingNote ? (
+          <p className="text-body text-fg-secondary">{verifyingNote}</p>
+        ) : winner && prize ? (
+          <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
+            <Stat
+              label="FINAL WINNER"
+              value={
+                winner.name ||
+                (winner.wallet ? shortAddress(winner.wallet) : 'Anonymous')
+              }
+              className="p-0"
+            />
+            <div className="text-body text-fg-secondary">
+              <WinnerPrize
+                round={round}
+                prize={prize}
+                payoutsEnabled={payoutsEnabled}
+              />
+            </div>
+          </div>
+        ) : (
+          <p className="text-body text-fg-secondary">
+            No wallet submitted a score for the final prize.
+          </p>
+        )}
+      </PanelSection>
+    </Panel>
+  );
+}
+
+function PrizeEligibility({ final }: { final: boolean }) {
   const { isConnected, address, walletName, walletId } = useWallet();
+  const prize = final ? 'the final daily prize' : 'the daily prize';
   if (!isConnected || !address)
     return (
       <>
         Play as a guest. Submit your score with any supported Starknet wallet to
-        compete for the daily prize.
+        compete for {prize}.
       </>
     );
   return (
@@ -582,7 +683,7 @@ function PrizeEligibility() {
       <strong className="font-medium text-success">
         {walletLabel(walletId, walletName)} connected.
       </strong>{' '}
-      Submit your score with this wallet to compete for the daily prize.
+      Submit your score with this wallet to compete for {prize}.
     </>
   );
 }

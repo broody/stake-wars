@@ -9,6 +9,7 @@ import { StatsBoard } from './components/StatsBoard';
 import { MechanicsCard } from './components/MechanicsCard';
 import { Footer } from './components/Footer';
 import { buttonStyles, Eyebrow, ExternalLink, Panel } from '../ui';
+import { formatPrizeDeadline, useSurvivorPrizes } from './services/survivors';
 
 function FaqItem({
   question,
@@ -95,6 +96,10 @@ function LandingApp() {
       ),
     },
   ];
+
+  const survivorPrizes = useSurvivorPrizes();
+  const prizesEnded = Boolean(survivorPrizes?.ended);
+  const finalPrizeDeadline = survivorPrizes?.finalDeadline ?? null;
 
   return (
     <>
@@ -209,13 +214,36 @@ function LandingApp() {
             </a>
           </h2>
           <div className="flex flex-col justify-center px-6 py-8 sm:px-10 lg:py-10">
-            <Eyebrow>DAILY PRIZE</Eyebrow>
-            <p className="mt-2 text-figure font-bold text-fg">100 STRK</p>
-            <p className="mt-5 max-w-xl text-body text-fg-secondary">
-              Fight wave after wave of the Hollow Legion. Submit the highest
-              single-run kill count with any Starknet wallet to win the daily
-              prize.
-            </p>
+            {prizesEnded ? (
+              <>
+                <Eyebrow>DAILY PRIZES</Eyebrow>
+                <p className="mt-2 text-figure font-bold text-fg">Ended</p>
+                <p className="mt-5 max-w-xl text-body text-fg-secondary">
+                  The daily 100 STRK prizes have ended. You can still fight wave
+                  after wave of the Hollow Legion and post your best run to the
+                  all-time leaderboard.
+                </p>
+              </>
+            ) : (
+              <>
+                <Eyebrow>DAILY PRIZE</Eyebrow>
+                <p className="mt-2 text-figure font-bold text-fg">100 STRK</p>
+                {finalPrizeDeadline && (
+                  <p className="mt-2 text-caption text-fg-muted">
+                    The last prize round closes{' '}
+                    <time dateTime={finalPrizeDeadline.toISOString()}>
+                      {formatPrizeDeadline(finalPrizeDeadline)}
+                    </time>
+                    .
+                  </p>
+                )}
+                <p className="mt-5 max-w-xl text-body text-fg-secondary">
+                  Fight wave after wave of the Hollow Legion. Submit the highest
+                  single-run kill count with any Starknet wallet to win the
+                  daily prize.
+                </p>
+              </>
+            )}
             <a
               href="/play/survivors"
               className={buttonStyles({
@@ -266,16 +294,29 @@ function LandingApp() {
                 </p>
               </FaqItem>
 
-              <FaqItem question="How do I win the Core Survivors daily prize?">
-                <p>
-                  Play as a guest and submit your score with any Starknet
-                  wallet. The wallet with the most enemies destroyed in a single
-                  run before the round closes wins. If scores tie, the first
-                  submission wins. A few minutes after the round closes, 100
-                  STRK is sent to the winning wallet automatically. You don’t
-                  need to claim it.
-                </p>
-              </FaqItem>
+              {prizesEnded ? (
+                <FaqItem question="Does Core Survivors still pay prizes?">
+                  <p>
+                    No. The daily 100 STRK prizes ended
+                    {finalPrizeDeadline
+                      ? ` when the last prize round closed on ${formatPrizeDeadline(finalPrizeDeadline)}`
+                      : ''}
+                    . You can still play as a guest and submit your score with
+                    any Starknet wallet to the all-time leaderboard.
+                  </p>
+                </FaqItem>
+              ) : (
+                <FaqItem question="How do I win the Core Survivors daily prize?">
+                  <p>
+                    Play as a guest and submit your score with any Starknet
+                    wallet. The wallet with the most enemies destroyed in a
+                    single run before the round closes wins. If scores tie, the
+                    first submission wins. A few minutes after the round closes,
+                    100 STRK is sent to the winning wallet automatically. You
+                    don’t need to claim it.
+                  </p>
+                </FaqItem>
+              )}
 
               <FaqItem question="Which staking tokens are supported?">
                 <p>
