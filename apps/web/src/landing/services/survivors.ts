@@ -51,8 +51,11 @@ export function useSurvivorPrizes(): SurvivorPrizes | null {
 
 export function formatPrizeDeadline(deadline: Date): string {
   return deadline.toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
     timeZoneName: 'short',
   });
 }
